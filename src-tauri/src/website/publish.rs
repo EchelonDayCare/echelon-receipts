@@ -8,15 +8,13 @@
 //!
 //! # State model
 //! ```text
-//!  draft ─┐
-//!         ▼
-//!    rendering ── render_all() ─▶ rendered
-//!                                    │
-//!                                    ▼
-//!                              validate DOM  (scraper::Html::parse_document)
-//!                                    │  (blocks publish on parse fail)
-//!                                    ▼
-//!                              git_fetching ── fetch_and_ff_main ─▶ git_fetched
+//!  draft ─▶ git_fetching ── fetch_and_ff_main ─▶ git_fetched
+//!                                                    │
+//!                                                    ▼
+//!                          rendering ── render_all() ─▶ rendered
+//!                                                          │
+//!                                                          ▼
+//!                                                   validate DOM
 //!                                                                     │
 //!                                                                     ▼
 //!                                                              committing ── commit_all
@@ -141,13 +139,13 @@ impl PublishState {
             );
         }
         let expected = match self {
-            Self::Draft => Self::Rendering,
+            Self::Draft => Self::GitFetching,
+            Self::GitFetching => Self::GitFetched,
+            Self::GitFetched => Self::Rendering,
             Self::Rendering => Self::Rendered,
             Self::Rendered => Self::Validating,
             Self::Validating => Self::Validated,
-            Self::Validated => Self::GitFetching,
-            Self::GitFetching => Self::GitFetched,
-            Self::GitFetched => Self::Committing,
+            Self::Validated => Self::Committing,
             Self::Committing => Self::Committed,
             Self::Committed => Self::Pushing,
             Self::Pushing => Self::Pushed,
@@ -198,11 +196,13 @@ pub async fn set_state(
             params![id],
             |r| r.get(0),
         )?;
-        let cur = parse_state(&cur_str).ok_or_else(|| {
-            DbError::Sqlite(rusqlite::Error::InvalidQuery)
-        })?;
+        let cur = parse_state(&cur_str)
+            .ok_or_else(|| DbError::InvalidOperation(format!("Unknown publication state: {cur_str}")))?;
         if !cur.can_transition_to(target) {
-            return Err(DbError::Sqlite(rusqlite::Error::InvalidQuery));
+            return Err(DbError::InvalidOperation(format!(
+                "Invalid publication transition: {} -> {}",
+                cur.as_str(), target.as_str()
+            )));
         }
         let ended = target.is_terminal().then_some("datetime('now')");
         let sql = if ended.is_some() {
@@ -738,7 +738,8 @@ mod tests {
 
     #[test]
     fn state_transitions_are_gated() {
-        assert!(PublishState::Draft.can_transition_to(PublishState::Rendering));
+        assert!(PublishState::Draft.can_transition_to(PublishState::GitFetching));
+        assert!(!PublishState::Draft.can_transition_to(PublishState::Rendering));
         assert!(!PublishState::Draft.can_transition_to(PublishState::VerifiedLive));
         assert!(PublishState::Pushed.can_transition_to(PublishState::PollingPages));
         assert!(PublishState::PollingPages.can_transition_to(PublishState::VerifiedLive));
@@ -748,6 +749,40 @@ mod tests {
         assert!(PublishState::Committed.can_transition_to(PublishState::Error));
         // Terminal error is a dead end.
         assert!(!PublishState::Error.can_transition_to(PublishState::Rendering));
+    }
+
+    #[tokio::test]
+    async fn publication_persists_pipeline_state_sequence() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = DbGate::new();
+        gate.open_plaintext(&dir.path().join("test.db")).await.unwrap();
+        gate.with_conn(|conn| {
+            conn.execute_batch(include_str!("../../migrations/014_website_cms.sql"))?;
+            Ok(())
+        }).await.unwrap();
+        let id = start_publication(&gate).await.unwrap();
+        let error = set_state(&gate, id, PublishState::Rendering).await.unwrap_err();
+        assert!(error.to_string().contains("draft -> rendering"));
+        for state in [
+            PublishState::GitFetching,
+            PublishState::GitFetched,
+            PublishState::Rendering,
+            PublishState::Rendered,
+            PublishState::Validating,
+            PublishState::Validated,
+            PublishState::Committing,
+            PublishState::Committed,
+            PublishState::Pushing,
+            PublishState::Pushed,
+            PublishState::PollingPages,
+            PublishState::VerifiedLive,
+        ] {
+            set_state(&gate, id, state).await.unwrap();
+        }
+        let recent = list_recent(&gate, 1).await.unwrap();
+        assert_eq!(recent[0].state, "verified_live");
+        assert!(recent[0].ended_at.is_some());
+        assert!(set_state(&gate, id, PublishState::Rendering).await.is_err());
     }
 
     #[test]

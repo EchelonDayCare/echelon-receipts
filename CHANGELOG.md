@@ -4,6 +4,12 @@ All notable changes shipped as a DMG. Only entries the owner has approved
 for release are listed here — "code-complete, awaiting ship approval" work
 lives in the session plan.md until it ships.
 
+## v3.32.3 — Fix website publishing
+
+- Fix publication state ordering to match the fetch-first publishing pipeline.
+- Report invalid publication transitions clearly instead of a misleading
+  SQLite read-only error.
+
 ## v3.32.2 — Fix startup with accounting enabled
 
 - Avoid running a protected `CREATE TABLE IF NOT EXISTS receipts` statement
