@@ -322,7 +322,7 @@ export default function Students() {
   return (
     <div>
       <h1>Students</h1>
-      <p className="subtitle">Per-year roster. Receipts always snapshot the parent names at time of issue, so editing here won't change past receipts.</p>
+      <p className="subtitle">For attendance, the roster year runs from September through the following August. Receipts use calendar-year roster entries and snapshot parent names at issue.</p>
 
       <div className="toolbar">
         <label style={{ fontSize: 13, color: "var(--muted)" }}>Year:</label>

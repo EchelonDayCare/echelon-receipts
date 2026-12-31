@@ -4,6 +4,15 @@ All notable changes shipped as a DMG. Only entries the owner has approved
 for release are listed here — "code-complete, awaiting ship approval" work
 lives in the session plan.md until it ships.
 
+## v3.32.4 — School-year attendance roster
+
+- Use September through the following August for attendance rosters and
+  sign-in sheets, while keeping receipt selection on calendar-year rosters.
+- Preserve access to recorded attendance from other roster years and label
+  those records. Block OCR import when duplicate names could be misassigned.
+- Use school years in attendance analytics and the correct roster when a
+  scanned sheet selects a different month.
+
 ## v3.32.3 — Fix website publishing
 
 - Fix publication state ordering to match the fetch-first publishing pipeline.

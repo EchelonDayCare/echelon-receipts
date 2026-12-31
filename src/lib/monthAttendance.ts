@@ -42,6 +42,7 @@ export function legacyStatusToMark(s: string | null | undefined): MonthMark | nu
 export interface MonthCell {
   student_id: number;
   student_name: string;
+  roster_year: number;
   active: boolean;
   withdrawn_at: string | null;
   marks: Record<string, MonthMark>; // day-of-month "1".."31" -> mark
@@ -59,27 +60,37 @@ export interface CalendarDay {
 //   2. Otherwise fall back to legacyStatusToMark(status).
 // Daily writers clear `attendance_mark` on every write, so it's never stale.
 //
-// Roster policy: include every active student for the fiscal year, PLUS
-// any inactive student who still has an attendance row for this month.
-// Withdrawing a mid-year student must not erase their historical months
-// (compliance requirement — CRA daycare receipts need full presence
-// history). Inactive rows are flagged so the UI can dim them.
+export function attendanceSchoolYear(year: number, month: number): number {
+  return month >= 9 ? year : year - 1;
+}
+
+export function hasDuplicateAttendanceNames(cells: Pick<MonthCell, "student_name">[]): boolean {
+  const seen = new Set<string>();
+  for (const cell of cells) {
+    const name = cell.student_name.trim().replace(/\s+/g, " ").toLowerCase();
+    if (seen.has(name)) return true;
+    seen.add(name);
+  }
+  return false;
+}
+
+// Include the school-year roster and all students with existing attendance
+// in this month, including records saved under the former calendar-year rule.
 export async function monthGrid(year: number, month: number): Promise<MonthCell[]> {
   const d = await db();
   const ym = `${year}-${String(month).padStart(2, "0")}`;
   const rows = await d.select<any[]>(
-    `SELECT s.id AS student_id, s.name AS student_name, s.active AS active, s.withdrawn_at AS withdrawn_at,
+    `SELECT s.id AS student_id, s.name AS student_name, s.year AS roster_year, s.active AS active, s.withdrawn_at AS withdrawn_at,
             a.work_date, a.status, a.hours_decimal, a.attendance_mark
        FROM students s
        LEFT JOIN child_attendance a
               ON a.student_id = s.id AND a.work_date LIKE ?
-      WHERE s.year = ?
-        AND (s.active = 1
-             OR EXISTS (SELECT 1 FROM child_attendance a2
-                         WHERE a2.student_id = s.id
-                           AND a2.work_date LIKE ?))
+      WHERE (s.year = ? AND s.active = 1)
+         OR EXISTS (SELECT 1 FROM child_attendance a2
+                     WHERE a2.student_id = s.id
+                       AND a2.work_date LIKE ?)
       ORDER BY s.active DESC, s.name COLLATE NOCASE, a.work_date`,
-    [`${ym}-%`, year, `${ym}-%`]
+    [`${ym}-%`, attendanceSchoolYear(year, month), `${ym}-%`]
   );
   const map = new Map<number, MonthCell>();
   for (const r of rows) {
@@ -87,6 +98,7 @@ export async function monthGrid(year: number, month: number): Promise<MonthCell[
       map.set(r.student_id, {
         student_id: r.student_id,
         student_name: r.student_name,
+        roster_year: r.roster_year,
         active: !!r.active,
         withdrawn_at: r.withdrawn_at ?? null,
         marks: {},

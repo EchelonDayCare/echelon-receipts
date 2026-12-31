@@ -4,7 +4,7 @@
 // mark counts as full attendance, H as half.
 import { useEffect, useMemo, useState } from "react";
 import { db, getSettings, listStudents, listYears } from "../../lib/db";
-import { MARK_COLOR, MARK_LABEL, type MonthMark } from "../../lib/monthAttendance";
+import { attendanceSchoolYear, MARK_COLOR, MARK_LABEL, type MonthMark } from "../../lib/monthAttendance";
 import { daysOpenInRange, getDefaultOpenDays, isBcHolidaysEnabled, mergeBcHolidayOverridesAsync } from "../../lib/centreCalendar";
 import type { Student, SettingsMap } from "../../types";
 import { printCurrentWindow } from "../../lib/print";
@@ -88,23 +88,31 @@ export default function AttendanceAnalytics() {
   async function refresh() {
     if (!dateFrom || !dateTo || dateFrom > dateTo) return;
 
-    // Pull all active students spanning the date range's years. We show a
-    // union across years so cross-year date ranges don't lose kids.
-    const yFrom = parseInt(dateFrom.slice(0, 4), 10);
-    const yTo = parseInt(dateTo.slice(0, 4), 10);
+    // Include each school-year roster and students with legacy attendance
+    // saved under a different roster year.
+    const [fromYear, fromMonth] = dateFrom.split("-").map(Number);
+    const [toYear, toMonth] = dateTo.split("-").map(Number);
+    const yFrom = attendanceSchoolYear(fromYear, fromMonth);
+    const yTo = attendanceSchoolYear(toYear, toMonth);
     const yearSet = new Set<number>();
     for (let y = yFrom; y <= yTo; y++) yearSet.add(y);
+    const d = await db();
     const perYear = await Promise.all(
       [...yearSet].map((y) => listStudents(y, false).catch(() => [] as Student[]))
     );
+    const recorded = await d.select<Student[]>(
+      `SELECT DISTINCT s.* FROM students s
+         JOIN child_attendance a ON a.student_id = s.id
+        WHERE a.work_date >= ? AND a.work_date <= ?`,
+      [dateFrom, dateTo],
+    );
     const byId = new Map<number, Student>();
-    perYear.flat().forEach((s) => { if (!byId.has(s.id)) byId.set(s.id, s); });
+    [...perYear.flat(), ...recorded].forEach((s) => { if (!byId.has(s.id)) byId.set(s.id, s); });
     const st = [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
     setStudents(st);
     if (selectedStudent === null && st.length > 0) setSelectedStudent(st[0].id);
 
     // Per-student aggregates for the range
-    const d = await db();
     const rowsAll = await d.select<any[]>(
       `SELECT student_id, status, COALESCE(hours_decimal, 0) AS hours_decimal, work_date, attendance_mark
          FROM child_attendance

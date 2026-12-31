@@ -11,7 +11,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getSettings, listYears, listStudents } from "../lib/db";
 import { matchStudentByName } from "../lib/attendance";
 import {
-  monthGrid, setMark, calendarForMonth, seedWeekends, seedBcHolidays,
+  monthGrid, attendanceSchoolYear, hasDuplicateAttendanceNames, setMark, calendarForMonth, seedWeekends, seedBcHolidays,
   daysOpenInMonth, MARK_LABEL, MARK_COLOR, clearMonthMarks, countMarksInMonth,
   type MonthMark, type MonthCell, type CalendarDay,
 } from "../lib/monthAttendance";
@@ -182,7 +182,7 @@ export default function MonthlyAttendance() {
   const yearOptions = useMemo(() => {
     const nowY = new Date().getFullYear();
     const s = new Set<number>([year, nowY, nowY - 1, nowY + 1]);
-    for (const y of dataYears) s.add(y);
+    for (const y of dataYears) { s.add(y); s.add(y + 1); }
     return [...s].sort((a, b) => a - b);
   }, [dataYears, year]);
 
@@ -263,7 +263,19 @@ export default function MonthlyAttendance() {
       const effYear = qrYear ?? year;
       const effMonth = qrMonth ?? month;
       const targetMonth = `${effYear}-${String(effMonth).padStart(2, "0")}`;
-      const knownNames = cells.map((c) => c.student_name);
+      const targetCells = effYear === year && effMonth === month
+        ? cells
+        : await monthGrid(effYear, effMonth);
+      if (hasDuplicateAttendanceNames(targetCells)) {
+        show("This month has duplicate student names across roster records. Enter attendance manually to avoid importing marks to the wrong record.", "err");
+        return;
+      }
+      if (effYear !== year || effMonth !== month) {
+        setCells(targetCells);
+        setYear(effYear);
+        setMonthState(effMonth);
+      }
+      const knownNames = targetCells.map((c) => c.student_name);
       // Recompute STAT holidays inline instead of trusting the component
       // state `statSet` — that state is populated by a `useEffect([year])`
       // and could still be empty on the first render (M4 race). Building
@@ -334,7 +346,7 @@ export default function MonthlyAttendance() {
         weekendDays,
         statDays: statDaysArr,
         closedDays: closedDaysArr,
-        roster: cells.map((c) => ({ student_id: c.student_id, student_name: c.student_name })),
+        roster: targetCells.map((c) => ({ student_id: c.student_id, student_name: c.student_name })),
       });
       let res: Awaited<ReturnType<typeof extractMonthAttendance>>;
       let engineUsed: "llm" | "local" = "llm";
@@ -359,7 +371,7 @@ export default function MonthlyAttendance() {
         engineUsed = "llm";
       }
       console.info(`[month-ocr] engine used: ${engineUsed}`);
-      const roster = cells.map((c) => ({ id: c.student_id, name: c.student_name }));
+      const roster = targetCells.map((c) => ({ id: c.student_id, name: c.student_name }));
       // Bucket uncertain cells by child name for quick lookup while building review rows.
       const uncertainByChild = new Map<string, Set<string>>();
       const missedByPrimary: { childName: string; day: string; secondaryMark: string }[] = [];
@@ -477,7 +489,7 @@ export default function MonthlyAttendance() {
   async function importLatestFromDownloads() {
     if (ocrBusy) return;
     if (cells.length === 0) {
-      show(`Add at least one student to the ${year} roster before uploading.`, "err");
+      show(`Add at least one student to the ${attendanceSchoolYear(year, month)} school-year roster before uploading.`, "err");
       return;
     }
     try {
@@ -690,7 +702,7 @@ export default function MonthlyAttendance() {
     };
     const rowsHtml = cells.map((c, idx) => `
       <tr${c.active ? "" : ' style="opacity:0.6"'}>
-        <td class="name">${h(firstLast(c.student_name))}${c.active ? "" : ` <span style="font-style:italic;color:#6b7280">${h(inactiveLabel("student", c.withdrawn_at))}</span>`}</td>
+        <td class="name">${h(firstLast(c.student_name))}${c.roster_year === attendanceSchoolYear(year, month) ? "" : ` <span style="font-style:italic;color:#6b7280">(${c.roster_year} roster)</span>`}${c.active ? "" : ` <span style="font-style:italic;color:#6b7280">${h(inactiveLabel("student", c.withdrawn_at))}</span>`}</td>
         ${dayNums.map((d) => {
           const iso = isoDay(year, month, d);
           const isStat = statSet.has(iso);
@@ -916,11 +928,17 @@ export default function MonthlyAttendance() {
     );
   }
   async function _printSignInSheets(dateIsos: string[]) {
-    const roster = (await listStudents(undefined, true))
+    const [sheetYear, sheetMonth] = (dateIsos[0] ?? "").split("-").map(Number);
+    if (!sheetYear || sheetMonth < 1 || sheetMonth > 12) {
+      show("Choose a valid date for the sign-in sheet.", "err");
+      return;
+    }
+    const schoolYear = attendanceSchoolYear(sheetYear, sheetMonth);
+    const roster = (await listStudents(schoolYear, true))
       .filter((s) => (s.name ?? "").trim().length > 0)
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
     if (roster.length === 0) {
-      show("No active students in the roster.", "err");
+      show(`No active students in the ${schoolYear} school-year roster.`, "err");
       return;
     }
 
@@ -1237,7 +1255,7 @@ ${pagesHtml}
       </div>
 
       <div className="kpi" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))" }}>
-        <div className="card"><div className="lbl">Children ({year})</div><div className="val">{cells.length}</div></div>
+        <div className="card"><div className="lbl">Children ({attendanceSchoolYear(year, month)} school year)</div><div className="val">{cells.length}</div></div>
         <div className="card"><div className="lbl">Days Centre open</div><div className="val">{opensCount}</div></div>
         <div className="card"><div className="lbl">Total P marks</div><div className="val">{cells.reduce((n,c) => n + Object.values(c.marks).filter(m => m==="P").length, 0)}</div></div>
         <div className="card"><div className="lbl">Total A marks</div><div className="val">{cells.reduce((n,c) => n + Object.values(c.marks).filter(m => m==="A").length, 0)}</div></div>
@@ -1253,7 +1271,7 @@ ${pagesHtml}
               Snap or scan the completed monthly attendance sheet. Azure AI reads each child's row of P / A marks; you review and import.
             </p>
             {cells.length === 0 && (
-              <p style={{ margin: "6px 0 0", color: "var(--danger)", fontSize: 13 }}>Add at least one student to the {year} roster before uploading.</p>
+              <p style={{ margin: "6px 0 0", color: "var(--danger)", fontSize: 13 }}>Add at least one student to the {attendanceSchoolYear(year, month)} school-year roster before uploading.</p>
             )}
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 10, alignItems: "stretch" }}>
@@ -1325,7 +1343,7 @@ ${pagesHtml}
           </thead>
           <tbody>
             {cells.length === 0 && (
-              <tr><td colSpan={nDays + 1} style={{ padding: 20, textAlign: "center", color: "var(--muted)" }}>No students in the {year} roster (or with marks this month).</td></tr>
+              <tr><td colSpan={nDays + 1} style={{ padding: 20, textAlign: "center", color: "var(--muted)" }}>No students in the {attendanceSchoolYear(year, month)} school-year roster (or with marks this month).</td></tr>
             )}
             {cells.map((c) => (
               <tr key={c.student_id} style={{ opacity: c.active ? 1 : 0.55 }}>
@@ -1334,6 +1352,7 @@ ${pagesHtml}
                   title={c.active ? undefined : "Inactive — historical marks preserved for compliance"}
                 >
                   {c.student_name}
+                  {c.roster_year !== attendanceSchoolYear(year, month) && <span style={{ marginLeft: 6, color: "var(--muted)", fontStyle: "italic", fontSize: 11 }}>({c.roster_year} roster)</span>}
                   {!c.active && <span style={{ marginLeft: 6, color: "var(--muted)", fontStyle: "italic", fontSize: 11 }}>{inactiveLabel("student", c.withdrawn_at)}</span>}
                 </td>
                 {dayNums.map((d) => {
